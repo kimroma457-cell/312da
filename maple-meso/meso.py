@@ -19,7 +19,7 @@ def amounts(lines):
     for line in lines:
         text = line.replace(" ", "")
         match = AMOUNT.search(text)
-        if match and ("메소" in text or "얻었" in text):
+        if match and "메소" in text and "경험치" not in text:
             found.append(int(re.sub(r"[,.]", "", match[1])))
     return found
 
