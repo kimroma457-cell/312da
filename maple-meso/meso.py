@@ -2,34 +2,46 @@
 import asyncio
 import re
 import sys
+import time
 import tkinter as tk
+from collections import Counter
+from pathlib import Path
 from tkinter import messagebox
 
-INTERVAL_MS = 300
-NUMBER = re.compile(r"\d[\d,.]*")
+INTERVAL_MS = 150
+FORGET_SEC = 2.0  # 이 시간 동안 안 보이면 사라진 메시지로 본다
+AMOUNT = re.compile(r"\+(\d[\d,.]*)")
 
 
 def amounts(lines):
-    """OCR 줄 목록에서 '메소' 획득 금액만 위에서 아래 순서로 뽑는다."""
+    """'메소를 얻었습니다 (+2174)' 형태의 줄에서 금액만 뽑는다."""
     found = []
     for line in lines:
         text = line.replace(" ", "")
-        numbers = NUMBER.findall(text)
-        if "메소" in text and numbers:
-            found.append(int(re.sub(r"[,.]", "", numbers[-1])))
+        match = AMOUNT.search(text)
+        if match and ("메소" in text or "얻었" in text):
+            found.append(int(re.sub(r"[,.]", "", match[1])))
     return found
 
 
-def new_amounts(prev, cur):
-    """이전 화면에 이미 있던 메시지를 빼고 새로 뜬 것만 돌려준다.
+def count_new(seen, cur, now):
+    """새로 확인된 금액의 합을 돌려준다.
 
-    메시지는 아래에 추가되고 위에서 사라지므로, 이전 목록의 끝과
-    현재 목록의 처음이 겹친다. OCR 오독에 대비해 4줄당 1개 불일치 허용.
+    두 번 읽힌 금액만 더해 순간적인 오독을 버리고, 이미 더한 금액은
+    화면에서 사라질 때까지 다시 더하지 않는다.
+    seen: 금액 -> [직전에 보인 개수, 더한 개수, 마지막으로 본 시각]
     """
-    for k in range(min(len(prev), len(cur)), 0, -1):
-        if sum(a != b for a, b in zip(prev[-k:], cur[:k])) <= k // 4:
-            return cur[k:]
-    return cur
+    for value in [v for v, e in seen.items() if now - e[2] > FORGET_SEC]:
+        del seen[value]
+    gained = 0
+    for value, count in Counter(cur).items():
+        entry = seen.setdefault(value, [0, 0, now])
+        confirmed = min(count, entry[0])
+        if confirmed > entry[1]:
+            gained += value * (confirmed - entry[1])
+            entry[1] = confirmed
+        entry[0], entry[2] = count, now
+    return gained
 
 
 def select_region(root):
@@ -69,7 +81,7 @@ def main():
     import ctypes
 
     import mss
-    from PIL import Image
+    from PIL import Image, ImageChops
     from winrt.windows.globalization import Language
     from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
     from winrt.windows.media.ocr import OcrEngine
@@ -99,12 +111,20 @@ def main():
 
     sct = mss.mss()
     loop = asyncio.new_event_loop()
-    state = {"prev": None, "total": 0}
+    state = {"total": 0, "first": True, "last": None}
+    seen = {}
+    # 인식 결과 기록 (오차 원인 확인용), 실행할 때마다 새로 쓴다
+    app = Path(sys.executable if getattr(sys, "frozen", False) else __file__)
+    log = open(app.with_name("meso-log.txt"), "w", encoding="utf-8")
 
     async def read_lines():
         shot = sct.grab(region)
         image = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-        image = image.resize((image.width * 2, image.height * 2))  # 작은 글씨 인식률 향상
+        # 흰 글씨만 남겨 배경 효과를 지우고, 흰 바탕에 검은 글씨로 바꾼다
+        red, green, blue = image.split()
+        darkest = ImageChops.darker(ImageChops.darker(red, green), blue)
+        image = darkest.point(lambda v: 0 if v > 170 else 255)
+        image = image.resize((image.width * 3, image.height * 3))  # 작은 글씨 인식률 향상
         writer = DataWriter()
         writer.write_bytes(image.convert("RGBA").tobytes("raw", "BGRA"))
         bitmap = SoftwareBitmap.create_copy_from_buffer(
@@ -113,11 +133,20 @@ def main():
         return [line.text for line in result.lines]
 
     def tick():
-        cur = amounts(loop.run_until_complete(read_lines()))
-        if state["prev"] is not None:  # 시작 시점에 이미 떠 있던 메시지는 제외
-            state["total"] += sum(new_amounts(state["prev"], cur))
-            label.config(text=f"획득 {state['total']:,} 메소")
-        state["prev"] = cur
+        lines = loop.run_until_complete(read_lines())
+        cur = amounts(lines)
+        now = time.monotonic()
+        gained = count_new(seen, cur, now)
+        if state["first"]:  # 시작 시점에 이미 떠 있던 메시지는 제외
+            for entry in seen.values():
+                entry[1] = entry[0]
+            state["first"] = False
+        state["total"] += gained
+        label.config(text=f"획득 {state['total']:,} 메소")
+        if lines != state["last"] or gained:
+            log.write(f"{time.strftime('%H:%M:%S')} +{gained} {lines}\n")
+            log.flush()
+            state["last"] = lines
         root.after(INTERVAL_MS, tick)
 
     tick()
