@@ -3,6 +3,7 @@ import asyncio
 import re
 import sys
 import tkinter as tk
+from tkinter import messagebox
 
 INTERVAL_MS = 300
 NUMBER = re.compile(r"\d[\d,.]*")
@@ -74,10 +75,15 @@ def main():
     from winrt.windows.media.ocr import OcrEngine
     from winrt.windows.storage.streams import DataWriter
 
+    if "--selftest" in sys.argv:  # 빌드 검사: exe에 필요한 모듈이 모두 들어갔는지
+        return
+
     ctypes.windll.shcore.SetProcessDpiAwareness(2)  # 화면 배율에서도 좌표가 맞도록
     engine = OcrEngine.try_create_from_language(Language("ko"))
     if engine is None:
-        sys.exit("Windows 설정 > 시간 및 언어에서 한국어 OCR(언어 팩)을 설치해 주세요.")
+        tk.Tk().withdraw()  # exe에는 콘솔이 없으므로 창으로 안내
+        messagebox.showerror("획득 메소", "Windows 설정 > 시간 및 언어에서 한국어 OCR(언어 팩)을 설치해 주세요.")
+        return
 
     root = tk.Tk()
     root.withdraw()
