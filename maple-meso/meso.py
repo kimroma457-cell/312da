@@ -44,6 +44,76 @@ def count_new(seen, cur, now):
     return gained
 
 
+def parse_meso(text):
+    """'1,234,567' 형태의 입력을 정수로. 숫자가 아니면 None."""
+    text = text.replace(",", "").replace(" ", "")
+    return int(text) if text.isascii() and text.isdigit() else None
+
+
+WOOD, ORANGE, CREAM, PAPER, BROWN = "#8a4b1f", "#f28c28", "#fdf0cf", "#fffaf0", "#5a3212"
+FONT = "맑은 고딕"
+
+
+def build_ui(root, on_apply, on_reset):
+    """나무 테두리 창을 만들고, (획득, 현재 메소)를 표시하는 함수를 돌려준다."""
+    root.title("메소 주머니")
+    root.configure(bg=WOOD)
+    root.resizable(False, False)
+    frame = tk.Frame(root, bg=CREAM, highlightbackground="#ffd36b", highlightthickness=3)
+    frame.pack(padx=6, pady=6)
+
+    header = tk.Canvas(frame, width=300, height=44, bg=ORANGE, highlightthickness=0)
+    header.pack(fill="x")
+    header.create_oval(12, 7, 42, 37, fill="#ffd93b", outline=BROWN, width=2)  # 동전
+    header.create_oval(17, 12, 37, 32, outline="#d99a00", width=2)
+    header.create_text(27, 22, text="M", fill=BROWN, font=(FONT, 11, "bold"))
+    for dx, dy, color in ((2, 2, BROWN), (0, 0, "white")):  # 그림자 글씨
+        header.create_text(52 + dx, 22 + dy, text="메소 주머니", anchor="w",
+                           fill=color, font=(FONT, 14, "bold"))
+
+    def card(title, size):
+        box = tk.Frame(frame, bg=PAPER, highlightbackground="#d9a760", highlightthickness=2)
+        box.pack(fill="x", padx=10, pady=(10, 0))
+        tk.Label(box, text=title, bg=PAPER, fg="#a0713c", font=(FONT, 9, "bold")).pack(anchor="w", padx=8)
+        value = tk.Label(box, bg=PAPER, fg=BROWN, font=(FONT, size, "bold"))
+        value.pack(anchor="e", padx=8, pady=(0, 4))
+        return value
+
+    gained_label = card("이번 사냥 획득", 20)
+    current_label = card("현재 메소", 15)
+
+    def button(parent, text, color, command):
+        return tk.Button(parent, text=text, command=command, bg=color, fg="white",
+                         activebackground=color, activeforeground="white", relief="raised",
+                         bd=3, cursor="hand2", font=(FONT, 10, "bold"), padx=10)
+
+    row = tk.Frame(frame, bg=CREAM)
+    row.pack(fill="x", padx=10, pady=(10, 0))
+    entry = tk.Entry(row, width=16, justify="right", bg="white", fg=BROWN, relief="solid",
+                     bd=1, font=(FONT, 11))
+    entry.pack(side="left", fill="x", expand=True, ipady=4)
+
+    def apply(_event=None):
+        value = parse_meso(entry.get())
+        if value is None:
+            entry.config(bg="#ffd6d6")  # 숫자가 아니면 분홍색
+            return
+        entry.config(bg="white")
+        entry.delete(0, "end")
+        on_apply(value)
+
+    entry.bind("<Return>", apply)
+    button(row, "현재 메소 입력", "#5aa83c", apply).pack(side="left", padx=(6, 0))
+    button(frame, "획득량 초기화", "#d9534f", on_reset).pack(fill="x", padx=10, pady=10)
+
+    def show(gained, current):
+        gained_label.config(text=f"+{gained:,} 메소")
+        current_label.config(text="아래에 입력하세요" if current is None else f"{current:,} 메소")
+
+    show(0, None)
+    return show
+
+
 def select_region(root):
     """마우스 드래그로 획득 메시지 영역을 지정한다."""
     overlay = tk.Toplevel(root)
@@ -94,7 +164,7 @@ def main():
     engine = OcrEngine.try_create_from_language(Language("ko"))
     if engine is None:
         tk.Tk().withdraw()  # exe에는 콘솔이 없으므로 창으로 안내
-        messagebox.showerror("획득 메소", "Windows 설정 > 시간 및 언어에서 한국어 OCR(언어 팩)을 설치해 주세요.")
+        messagebox.showerror("메소 주머니", "Windows 설정 > 시간 및 언어에서 한국어 OCR(언어 팩)을 설치해 주세요.")
         return
 
     root = tk.Tk()
@@ -104,18 +174,31 @@ def main():
         return
 
     root.deiconify()
-    root.title("획득 메소")
     root.attributes("-topmost", True)
-    label = tk.Label(root, text="획득 0 메소", font=("맑은 고딕", 18, "bold"), padx=20, pady=10)
-    label.pack()
 
     sct = mss.mss()
     loop = asyncio.new_event_loop()
-    state = {"total": 0, "first": True, "last": None}
+    state = {"total": 0, "base": None, "first": True, "last": None}
     seen = {}
     # 인식 결과 기록 (오차 원인 확인용), 실행할 때마다 새로 쓴다
     app = Path(sys.executable if getattr(sys, "frozen", False) else __file__)
     log = open(app.with_name("meso-log.txt"), "w", encoding="utf-8")
+
+    def refresh():
+        base = state["base"]
+        show(state["total"], None if base is None else base + state["total"])
+
+    def on_apply(value):  # 입력한 값이 지금의 현재 메소
+        state["base"] = value - state["total"]
+        refresh()
+
+    def on_reset():  # 획득량만 0으로, 현재 메소는 유지
+        if state["base"] is not None:
+            state["base"] += state["total"]
+        state["total"] = 0
+        refresh()
+
+    show = build_ui(root, on_apply, on_reset)
 
     async def read_lines():
         shot = sct.grab(region)
@@ -142,7 +225,7 @@ def main():
                 entry[1] = entry[0]
             state["first"] = False
         state["total"] += gained
-        label.config(text=f"획득 {state['total']:,} 메소")
+        refresh()
         if lines != state["last"] or gained:
             log.write(f"{time.strftime('%H:%M:%S')} +{gained} {lines}\n")
             log.flush()
